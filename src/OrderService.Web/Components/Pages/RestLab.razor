@@ -1,0 +1,407 @@
+@page "/rest-lab"
+@rendermode InteractiveServer
+@inject OrderLabApiClient Api
+
+<PageTitle>REST API Best Practices Lab</PageTitle>
+
+<h1>Exercise 2: REST API Best Practices Lab</h1>
+<p class="subtitle">
+    Interactively test HATEOAS, API Versioning (V1 vs V2), Idempotency Keys, Schema Validation, Rate Limiting, and API Contracts.
+</p>
+
+<div class="tabs">
+    <button class="tab @(activeTab == "orders" ? "active" : "")" @onclick='() => activeTab = "orders"'>1. HATEOAS, Idempotency &amp; Validation</button>
+    <button class="tab @(activeTab == "versioning" ? "active" : "")" @onclick='() => activeTab = "versioning"'>2. API Versioning (V1 vs V2)</button>
+    <button class="tab @(activeTab == "ratelimit" ? "active" : "")" @onclick='() => activeTab = "ratelimit"'>3. Rate Limiting (429 Burst)</button>
+    <button class="tab @(activeTab == "contracts" ? "active" : "")" @onclick='() => activeTab = "contracts"'>4. OpenAPI &amp; JSON Schemas</button>
+</div>
+
+@if (!string.IsNullOrEmpty(errorBanner))
+{
+    <div class="alert alert-danger">@errorBanner</div>
+}
+
+@if (activeTab == "orders")
+{
+    <div class="card">
+        <div class="card-header">
+            <h2>Create Order V2 (Idempotency-Key &amp; Schema Validation)</h2>
+            <button class="btn btn-secondary btn-sm" @onclick="GenerateNewKey">Generate New Key</button>
+        </div>
+
+        <div class="form-grid">
+            <div class="field">
+                <label>Idempotency-Key Header</label>
+                <input @bind="idempotencyKey" placeholder="Leave blank to test 400" />
+            </div>
+            <div class="field">
+                <label>Customer Email</label>
+                <input @bind="customerEmail" />
+            </div>
+            <div class="field">
+                <label>Currency</label>
+                <select @bind="currency">
+                    <option value="USD">USD</option>
+                    <option value="EUR">EUR</option>
+                    <option value="GBP">GBP</option>
+                    <option value="JPY">JPY</option>
+                    <option value="VND">VND</option>
+                    <option value="XYZ">XYZ (Invalid)</option>
+                </select>
+            </div>
+            <div class="field">
+                <label>Shipping Address</label>
+                <input @bind="shippingAddress" />
+            </div>
+            <div class="field">
+                <label>SKU (AAA-0000)</label>
+                <input @bind="sku" />
+            </div>
+            <div class="field">
+                <label>Product Name</label>
+                <input @bind="productName" />
+            </div>
+            <div class="field">
+                <label>Quantity</label>
+                <input type="number" @bind="quantity" />
+            </div>
+            <div class="field">
+                <label>Unit Price</label>
+                <input type="number" step="0.01" @bind="unitPrice" />
+            </div>
+        </div>
+
+        <div class="btn-row">
+            <button class="btn" @onclick="CreateOrderAsync" disabled="@isBusy">Create Order (POST /api/v2/orders)</button>
+            <button class="btn btn-success" @onclick="ReplayOrderAsync" disabled="@isBusy">Replay Same Key &amp; Payload (201 Replayed)</button>
+            <button class="btn btn-warning" @onclick="TriggerConflictAsync" disabled="@isBusy">Reuse Key with Qty+1 (409 Conflict)</button>
+            <button class="btn btn-danger" @onclick="TriggerValidationErrorAsync" disabled="@isBusy">Send Invalid Payload (400 Schema Error)</button>
+            <button class="btn btn-secondary" @onclick="TriggerMissingKeyAsync" disabled="@isBusy">Omit Idempotency-Key (400)</button>
+        </div>
+
+        @if (lastOrderAction is not null)
+        {
+            <div style="margin-top:1rem">
+                <div class="btn-row">
+                    <span class="badge @(lastOrderAction.IsSuccess ? "badge-success" : "badge-danger")">HTTP @lastOrderAction.StatusCode</span>
+                    <span class="badge badge-neutral">@lastOrderAction.ElapsedMs ms</span>
+                    @if (lastOrderAction.Headers.TryGetValue("X-Idempotency-Replayed", out var replayed))
+                    {
+                        <span class="badge @(replayed == "true" ? "badge-warning" : "badge-info")">X-Idempotency-Replayed: @replayed</span>
+                    }
+                    @if (lastOrderAction.Headers.TryGetValue("api-supported-versions", out var vers))
+                    {
+                        <span class="badge badge-neutral">api-supported-versions: @vers</span>
+                    }
+                </div>
+                <pre class="json-box">@lastOrderAction.RawBody</pre>
+            </div>
+        }
+    </div>
+
+    <div class="card">
+        <div class="card-header">
+            <h2>Live Orders — HATEOAS State-Driven Actions</h2>
+            <button class="btn btn-secondary btn-sm" @onclick="LoadOrdersAsync" disabled="@isBusy">Refresh Orders</button>
+        </div>
+        <p class="muted">
+            Action buttons below are rendered <strong>exclusively from each order's returned <code>links</code> array</strong>
+            (<code>Pending</code> → Confirm/Cancel; <code>Confirmed</code> → Ship/Cancel; <code>Shipped</code>/<code>Cancelled</code> → no action links).
+        </p>
+
+        @if (ordersPage is not null)
+        {
+            <table>
+                <thead>
+                    <tr>
+                        <th>Order ID</th>
+                        <th>Customer</th>
+                        <th>Status</th>
+                        <th>Grand Total</th>
+                        <th>Tracking</th>
+                        <th>HATEOAS Links (Clickable Actions)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var item in ordersPage.Items)
+                    {
+                        var actionLinks = item.Links.Where(l => l.Method.Equals("POST", StringComparison.OrdinalIgnoreCase)).ToList();
+                        <tr>
+                            <td><code>@item.Data.Id.ToString()[..8]...</code></td>
+                            <td>@item.Data.CustomerEmail</td>
+                            <td>
+                                <span class="badge @GetStatusBadge(item.Data.Status)">@item.Data.Status</span>
+                            </td>
+                            <td>@item.Data.Currency @item.Data.GrandTotal.ToString("F2")</td>
+                            <td><code>@(item.Data.TrackingNumber ?? "-")</code></td>
+                            <td>
+                                @if (actionLinks.Count == 0)
+                                {
+                                    <span class="muted">Terminal state (no action links)</span>
+                                }
+                                else
+                                {
+                                    <div class="btn-row">
+                                        @foreach (var link in actionLinks)
+                                        {
+                                            <button class="btn btn-sm @(link.Rel == "cancel" ? "btn-danger" : "btn-primary")"
+                                                    @onclick="() => FollowLinkAsync(link)"
+                                                    disabled="@isBusy">
+                                                @link.Method @link.Rel
+                                            </button>
+                                        }
+                                    </div>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    </div>
+}
+else if (activeTab == "versioning")
+{
+    <div class="card">
+        <div class="card-header">
+            <h2>API Versioning Strategy (URL Segment, Header &amp; Query String)</h2>
+        </div>
+        <p class="muted">
+            Compare V1 (<code>totalAmount</code>) vs V2 (<code>currency</code>, <code>shippingAddress</code>, <code>subtotal</code>, <code>taxAmount</code>, <code>grandTotal</code>)
+            and inspect the <code>api-supported-versions</code> response header.
+        </p>
+
+        <div class="btn-row" style="margin-bottom:1rem">
+            <button class="btn" @onclick='() => FetchVersionAsync("URL Segment — V1", "/api/v1/orders")' disabled="@isBusy">GET /api/v1/orders</button>
+            <button class="btn" @onclick='() => FetchVersionAsync("URL Segment — V2", "/api/v2/orders")' disabled="@isBusy">GET /api/v2/orders</button>
+            <button class="btn btn-success" @onclick="FetchVersionHeaderAsync" disabled="@isBusy">GET /api/orders + Header X-Api-Version: 2.0</button>
+            <button class="btn btn-secondary" @onclick='() => FetchVersionAsync("Query String — V2", "/api/orders?api-version=2.0")' disabled="@isBusy">GET /api/orders?api-version=2.0</button>
+        </div>
+
+        @if (versionResponse is not null)
+        {
+            <div class="btn-row">
+                <strong>@versionLabel</strong>
+                <span class="badge @(versionResponse.IsSuccess ? "badge-success" : "badge-danger")">HTTP @versionResponse.StatusCode</span>
+                <span class="badge badge-neutral">@versionResponse.ElapsedMs ms</span>
+                @if (versionResponse.Headers.TryGetValue("api-supported-versions", out var supported))
+                {
+                    <span class="badge badge-info">api-supported-versions: @supported</span>
+                }
+            </div>
+            <pre class="json-box">@versionResponse.RawBody</pre>
+        }
+    </div>
+}
+else if (activeTab == "ratelimit")
+{
+    <div class="card">
+        <div class="card-header">
+            <h2>Fixed-Window Rate Limiting Burst Test (429 Too Many Requests)</h2>
+        </div>
+        <p class="muted">
+            Default API policy allows <strong>20 requests / 60s</strong> per <code>X-Client-Id</code>. Fire 25 rapid requests to see requests #21–25 throttled with <code>429</code> and <code>Retry-After</code>.
+        </p>
+
+        <div class="form-grid" style="max-width:520px">
+            <div class="field">
+                <label>X-Client-Id Partition Key</label>
+                <input @bind="burstClientId" />
+            </div>
+            <div class="field">
+                <label>Number of Requests</label>
+                <input type="number" min="1" max="50" @bind="burstCount" />
+            </div>
+        </div>
+
+        <div class="btn-row">
+            <button class="btn btn-warning" @onclick="RunBurstAsync" disabled="@isBusy">Run Burst Test</button>
+            <button class="btn btn-secondary" @onclick='() => burstClientId = $"burst-{Guid.NewGuid().ToString()[..6]}"'>New Client ID</button>
+        </div>
+
+        @if (burstResults is not null)
+        {
+            var okCount = burstResults.Count(r => r.StatusCode == 200);
+            var throttledCount = burstResults.Count(r => r.StatusCode == 429);
+            var retryAfter = burstResults.FirstOrDefault(r => !string.IsNullOrEmpty(r.RetryAfter))?.RetryAfter;
+
+            <div class="alert @(throttledCount > 0 ? "alert-warning" : "alert-success")" style="margin-top:1rem">
+                Completed @burstResults.Count requests for <code>@burstClientId</code>:
+                <strong>@okCount × 200 OK</strong> | <strong>@throttledCount × 429 Too Many Requests</strong>
+                @if (!string.IsNullOrEmpty(retryAfter))
+                {
+                    <span> | <code>Retry-After: @retryAfter s</code></span>
+                }
+            </div>
+
+            <div class="burst-grid">
+                @foreach (var r in burstResults)
+                {
+                    <span class="burst-pill @(r.StatusCode == 200 ? "burst-ok" : "burst-429")">
+                        #@r.RequestNumber: @r.StatusCode
+                    </span>
+                }
+            </div>
+        }
+    </div>
+}
+else if (activeTab == "contracts")
+{
+    <div class="card">
+        <div class="card-header">
+            <h2>OpenAPI &amp; JSON Schema 2020-12 Contracts</h2>
+            <a class="btn btn-secondary btn-sm" href="@($"{Api.BaseUrl}/swagger")" target="_blank" style="text-decoration:none">Open Swagger UI ↗</a>
+        </div>
+
+        <div class="btn-row" style="margin-bottom:1rem">
+            <button class="btn" @onclick='() => FetchContractAsync("/swagger/v1/swagger.json")' disabled="@isBusy">Swagger V1 JSON</button>
+            <button class="btn" @onclick='() => FetchContractAsync("/swagger/v2/swagger.json")' disabled="@isBusy">Swagger V2 JSON</button>
+            <button class="btn btn-success" @onclick='() => FetchContractAsync("/schemas/create-order-v1.schema.json")' disabled="@isBusy">CreateOrder V1 JSON Schema</button>
+            <button class="btn btn-success" @onclick='() => FetchContractAsync("/schemas/create-order-v2.schema.json")' disabled="@isBusy">CreateOrder V2 JSON Schema</button>
+        </div>
+
+        @if (contractResponse is not null)
+        {
+            <div class="btn-row">
+                <code>@contractPath</code>
+                <span class="badge @(contractResponse.IsSuccess ? "badge-success" : "badge-danger")">HTTP @contractResponse.StatusCode</span>
+            </div>
+            <pre class="json-box">@contractResponse.RawBody</pre>
+        }
+    </div>
+}
+
+@code {
+    private string activeTab = "orders";
+    private bool isBusy;
+    private string? errorBanner;
+
+    // Create Order form
+    private string idempotencyKey = $"ui-key-{Guid.NewGuid().ToString()[..8]}";
+    private string customerEmail = "dev@example.com";
+    private string currency = "USD";
+    private string shippingAddress = "123 REST Street, Ho Chi Minh City";
+    private string sku = "KBD-1001";
+    private string productName = "Mechanical Keyboard";
+    private int quantity = 2;
+    private decimal unitPrice = 120.00m;
+
+    private PagedResource<Resource<OrderV2Dto>>? ordersPage;
+    private ApiCallResult<Resource<OrderV2Dto>>? lastOrderAction;
+
+    // Versioning
+    private string? versionLabel;
+    private ApiCallResult<string>? versionResponse;
+
+    // Rate limiting
+    private string burstClientId = $"burst-{Guid.NewGuid().ToString()[..6]}";
+    private int burstCount = 25;
+    private IReadOnlyList<RateLimitBurstItem>? burstResults;
+
+    // Contracts
+    private string? contractPath;
+    private ApiCallResult<string>? contractResponse;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadOrdersAsync();
+    }
+
+    private void GenerateNewKey() => idempotencyKey = $"ui-key-{Guid.NewGuid().ToString()[..8]}";
+
+    private CreateOrderV2Request BuildRequest(int? overrideQty = null) =>
+        new(customerEmail, currency, shippingAddress, [new OrderItemDto(sku, productName, overrideQty ?? quantity, unitPrice)]);
+
+    private Task LoadOrdersAsync() => RunSafeAsync(async () =>
+    {
+        var res = await Api.GetOrdersV2Async(1, 20, clientId: $"rest-ui-{Guid.NewGuid():N}");
+        if (res.IsSuccess) ordersPage = res.Data;
+    });
+
+    private Task CreateOrderAsync() => RunSafeAsync(async () =>
+    {
+        lastOrderAction = await Api.CreateOrderV2Async(BuildRequest(), idempotencyKey, clientId: $"rest-ui-{Guid.NewGuid():N}");
+        await LoadOrdersAsync();
+    });
+
+    private Task ReplayOrderAsync() => RunSafeAsync(async () =>
+    {
+        lastOrderAction = await Api.CreateOrderV2Async(BuildRequest(), idempotencyKey, clientId: $"rest-ui-{Guid.NewGuid():N}");
+    });
+
+    private Task TriggerConflictAsync() => RunSafeAsync(async () =>
+    {
+        lastOrderAction = await Api.CreateOrderV2Async(BuildRequest(overrideQty: quantity + 1), idempotencyKey, clientId: $"rest-ui-{Guid.NewGuid():N}");
+    });
+
+    private Task TriggerValidationErrorAsync() => RunSafeAsync(async () =>
+    {
+        var badReq = new CreateOrderV2Request("invalid-email", "ZZZ", "short", [new OrderItemDto("bad", "X", 0, -5m)]);
+        lastOrderAction = await Api.CreateOrderV2Async(badReq, $"val-{Guid.NewGuid():N}", clientId: $"rest-ui-{Guid.NewGuid():N}");
+    });
+
+    private Task TriggerMissingKeyAsync() => RunSafeAsync(async () =>
+    {
+        lastOrderAction = await Api.CreateOrderV2Async(BuildRequest(), idempotencyKey: null, clientId: $"rest-ui-{Guid.NewGuid():N}");
+    });
+
+    private Task FollowLinkAsync(LinkDto link) => RunSafeAsync(async () =>
+    {
+        lastOrderAction = await Api.FollowHateoasLinkAsync(link, clientId: $"rest-ui-{Guid.NewGuid():N}");
+        await LoadOrdersAsync();
+    });
+
+    private Task FetchVersionAsync(string label, string path) => RunSafeAsync(async () =>
+    {
+        versionLabel = label;
+        versionResponse = await Api.GetRawAsync(path, new Dictionary<string, string> { ["X-Client-Id"] = $"ver-{Guid.NewGuid():N}" });
+    });
+
+    private Task FetchVersionHeaderAsync() => RunSafeAsync(async () =>
+    {
+        versionLabel = "Header Negotiation — X-Api-Version: 2.0 on /api/orders";
+        versionResponse = await Api.GetRawAsync("/api/orders", new Dictionary<string, string>
+        {
+            ["X-Api-Version"] = "2.0",
+            ["X-Client-Id"] = $"ver-{Guid.NewGuid():N}"
+        });
+    });
+
+    private Task RunBurstAsync() => RunSafeAsync(async () =>
+    {
+        burstResults = await Api.RunRateLimitBurstAsync(burstClientId, Math.Clamp(burstCount, 1, 50));
+    });
+
+    private Task FetchContractAsync(string path) => RunSafeAsync(async () =>
+    {
+        contractPath = path;
+        contractResponse = await Api.GetRawAsync(path);
+    });
+
+    private static string GetStatusBadge(string status) => status switch
+    {
+        "Pending" => "badge-warning",
+        "Confirmed" => "badge-info",
+        "Shipped" => "badge-success",
+        "Cancelled" => "badge-danger",
+        _ => "badge-neutral"
+    };
+
+    private async Task RunSafeAsync(Func<Task> action)
+    {
+        isBusy = true;
+        errorBanner = null;
+        try
+        {
+            await action();
+        }
+        catch (Exception ex)
+        {
+            errorBanner = $"Could not reach API at {Api.BaseUrl}: {ex.Message}";
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+}

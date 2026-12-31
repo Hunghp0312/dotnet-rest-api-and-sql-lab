@@ -1,0 +1,138 @@
+@page "/"
+@rendermode InteractiveServer
+@inject OrderLabApiClient Api
+
+<PageTitle>OrderService Lab — Overview</PageTitle>
+
+<h1>OrderService N-Layer Test Console</h1>
+<p class="subtitle">
+    Interactive frontend for testing <strong>Exercise 2 (REST API Best Practices)</strong> and
+    <strong>Exercise 3 (SQL Server Developer Edition, T-SQL &amp; DBA Lab)</strong> against <code>@Api.BaseUrl</code>.
+</p>
+
+<div class="card">
+    <div class="card-header">
+        <h2>Connectivity Check</h2>
+        <button class="btn" @onclick="CheckHealthAsync" disabled="@isBusy">Check API &amp; SQL Server</button>
+    </div>
+
+    <div class="grid-2">
+        <div class="stat-box">
+            <div class="stat-label">OrderService.Api (REST)</div>
+            <div class="stat-value">
+                @if (apiStatus is null)
+                {
+                    <span class="badge badge-neutral">Not Checked</span>
+                }
+                else if (apiHealthy)
+                {
+                    <span class="badge badge-success">Online (@apiStatus)</span>
+                }
+                else
+                {
+                    <span class="badge badge-danger">@apiStatus</span>
+                }
+            </div>
+        </div>
+
+        <div class="stat-box">
+            <div class="stat-label">SQL Server (ShopLabDb)</div>
+            <div class="stat-value">
+                @if (sqlStatus is null)
+                {
+                    <span class="badge badge-neutral">Not Checked</span>
+                }
+                else if (sqlHealthy)
+                {
+                    <span class="badge badge-success">Connected</span>
+                    <div class="muted" style="margin-top:0.3rem">@sqlStatus</div>
+                }
+                else
+                {
+                    <span class="badge badge-warning">Not Ready</span>
+                    <div class="muted" style="margin-top:0.3rem">@sqlStatus</div>
+                }
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="grid-2">
+    <div class="card">
+        <h2>Exercise 2: REST API Best Practices</h2>
+        <p class="muted">
+            Test HATEOAS state-driven links, URL/Header/Query API versioning (V1 vs V2), Idempotency-Key replay &amp; conflict detection,
+            FluentValidation schema rules, Fixed-Window Rate Limiting (`429`), and OpenAPI/JSON Schema contracts.
+        </p>
+        <div class="btn-row">
+            <a class="btn" href="rest-lab" style="text-decoration:none">Open REST Best Practices Lab →</a>
+        </div>
+    </div>
+
+    <div class="card">
+        <h2>Exercise 3: SQL Server T-SQL &amp; DBA Lab</h2>
+        <p class="muted">
+            One-click `ShopLabDb` setup (~45k rows), Stored Procedures (`usp_CreateOrder`, pagination, monthly sales analytics, upsert),
+            Triggers (`AFTER UPDATE`, inventory deduction, `INSTEAD OF DELETE`), live Index &amp; Execution Plan benchmarks, and DBA DMVs/maintenance.
+        </p>
+        <div class="btn-row">
+            <a class="btn" href="sql-lab" style="text-decoration:none">Open SQL Server Lab →</a>
+        </div>
+    </div>
+</div>
+
+<div class="card">
+    <h2>N-Layer Solution Architecture</h2>
+    <p class="muted" style="margin-bottom:0.5rem">
+        <code>OrderService.Web</code> (Blazor UI) → <code>OrderService.Api</code> (Presentation / Controllers / Middleware / HATEOAS) →
+        <code>OrderService.Business</code> (BLL Services &amp; Validators) → <code>OrderService.DataAccess</code> (Repositories &amp; SQL Client) →
+        <code>OrderService.Domain</code> (Entities, DTOs &amp; Interfaces).
+    </p>
+</div>
+
+@code {
+    private bool isBusy;
+    private bool apiHealthy;
+    private string? apiStatus;
+    private bool sqlHealthy;
+    private string? sqlStatus;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await CheckHealthAsync();
+    }
+
+    private async Task CheckHealthAsync()
+    {
+        isBusy = true;
+        try
+        {
+            var restRes = await Api.GetOrdersV2Async(1, 5);
+            apiHealthy = restRes.IsSuccess;
+            apiStatus = restRes.IsSuccess ? $"HTTP {restRes.StatusCode} ({restRes.ElapsedMs} ms)" : $"HTTP {restRes.StatusCode}";
+        }
+        catch (Exception ex)
+        {
+            apiHealthy = false;
+            apiStatus = $"Unreachable ({ex.Message})";
+        }
+
+        try
+        {
+            var dbRes = await Api.GetSqlStatusAsync();
+            sqlHealthy = dbRes.IsSuccess && dbRes.Data is not null;
+            sqlStatus = dbRes.IsSuccess && dbRes.Data is not null
+                ? $"{dbRes.Data.Edition} — {dbRes.Data.DatabaseName} ({dbRes.Data.RecoveryModel})"
+                : $"HTTP {dbRes.StatusCode} — Open SQL Server Lab and click 'Run Setup Scripts (01-07)'";
+        }
+        catch (Exception ex)
+        {
+            sqlHealthy = false;
+            sqlStatus = ex.Message;
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+}

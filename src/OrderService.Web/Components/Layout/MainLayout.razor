@@ -1,0 +1,25 @@
+@inherits LayoutComponentBase
+@inject OrderLabApiClient Api
+
+<div class="app-shell">
+    <aside class="sidebar">
+        <div class="brand">
+            <div class="brand-title">OrderService Lab</div>
+            <div class="brand-sub">N-Layer REST + SQL Server</div>
+        </div>
+        <nav class="nav-links">
+            <NavLink href="" Match="NavLinkMatch.All">Overview</NavLink>
+            <NavLink href="rest-lab">REST Best Practices</NavLink>
+            <NavLink href="sql-lab">SQL Server T-SQL &amp; DBA</NavLink>
+            <a href="@($"{Api.BaseUrl}/swagger")" target="_blank" rel="noopener">Swagger UI ↗</a>
+        </nav>
+        <div class="sidebar-footer">
+            <div class="muted">API Base URL</div>
+            <code>@Api.BaseUrl</code>
+        </div>
+    </aside>
+
+    <main class="main-content">
+        @Body
+    </main>
+</div>

@@ -1,0 +1,561 @@
+@page "/sql-lab"
+@rendermode InteractiveServer
+@inject OrderLabApiClient Api
+
+<PageTitle>SQL Server T-SQL &amp; DBA Lab</PageTitle>
+
+<h1>Exercise 3: SQL Server Developer Edition, T-SQL &amp; DBA Lab</h1>
+<p class="subtitle">
+    Interactively run <code>ShopLabDb</code> setup, Stored Procedures, Triggers, Live Index &amp; Execution Plan Benchmarks, and DBA Diagnostics via <code>/api/v2/sql-lab</code>.
+</p>
+
+<div class="tabs">
+    <button class="tab @(activeTab == "setup" ? "active" : "")" @onclick='() => activeTab = "setup"'>1. Server Status &amp; Setup</button>
+    <button class="tab @(activeTab == "sp" ? "active" : "")" @onclick='() => activeTab = "sp"'>2. Stored Procedures</button>
+    <button class="tab @(activeTab == "triggers" ? "active" : "")" @onclick='() => activeTab = "triggers"'>3. Triggers &amp; Audits</button>
+    <button class="tab @(activeTab == "indexes" ? "active" : "")" @onclick='() => activeTab = "indexes"'>4. Indexes &amp; Execution Plans</button>
+    <button class="tab @(activeTab == "dba" ? "active" : "")" @onclick='() => activeTab = "dba"'>5. DBA Tasks &amp; DMVs</button>
+</div>
+
+@if (!string.IsNullOrEmpty(errorBanner))
+{
+    <div class="alert alert-danger">@errorBanner</div>
+}
+
+@if (activeTab == "setup")
+{
+    <div class="card">
+        <div class="card-header">
+            <h2>SQL Server Developer Edition Status &amp; One-Click Lab Setup</h2>
+            <div class="btn-row">
+                <button class="btn btn-secondary" @onclick="LoadStatusAsync" disabled="@isBusy">Check Status</button>
+                <button class="btn btn-success" @onclick="RunSetupAsync" disabled="@isBusy">Run Setup Scripts (01–07)</button>
+            </div>
+        </div>
+        <p class="muted">
+            Click <strong>Run Setup Scripts (01–07)</strong> to create <code>ShopLabDb</code> on your local SQL Server, seed ~45,000 rows,
+            install stored procedures, triggers, indexes, and run DBA verification scripts.
+        </p>
+
+        @if (statusResult is not null)
+        {
+            if (statusResult.IsSuccess && statusResult.Data is not null)
+            {
+                <div class="grid-4" style="margin-bottom:1rem">
+                    <div class="stat-box">
+                        <div class="stat-label">Server</div>
+                        <div class="stat-value" style="font-size:1rem">@statusResult.Data.DataSource</div>
+                    </div>
+                    <div class="stat-box">
+                        <div class="stat-label">Edition</div>
+                        <div class="stat-value" style="font-size:0.95rem">@statusResult.Data.Edition</div>
+                    </div>
+                    <div class="stat-box">
+                        <div class="stat-label">Database</div>
+                        <div class="stat-value" style="font-size:1rem">@statusResult.Data.DatabaseName</div>
+                    </div>
+                    <div class="stat-box">
+                        <div class="stat-label">Recovery Model</div>
+                        <div class="stat-value" style="font-size:1rem">@statusResult.Data.RecoveryModel</div>
+                    </div>
+                </div>
+
+                <table>
+                    <thead>
+                        <tr><th>Table</th><th>Row Count</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var kv in statusResult.Data.TableRowCounts)
+                        {
+                            <tr><td><code>dbo.@kv.Key</code></td><td><strong>@kv.Value.ToString("N0")</strong></td></tr>
+                        }
+                    </tbody>
+                </table>
+            }
+            else
+            {
+                <div class="alert alert-warning">HTTP @statusResult.StatusCode — SQL Server or ShopLabDb not initialized yet.</div>
+                <pre class="json-box">@statusResult.RawBody</pre>
+            }
+        }
+
+        @if (setupResult is not null)
+        {
+            <h3 style="margin-top:1rem">Setup Script Execution Result</h3>
+            if (setupResult.IsSuccess && setupResult.Data is not null)
+            {
+                <div class="alert alert-success">
+                    Initialized on <strong>@setupResult.Data.Server</strong> (@setupResult.Data.Edition) in <strong>@setupResult.Data.TotalElapsedMs ms</strong>.
+                </div>
+                <table>
+                    <thead>
+                        <tr><th>Script</th><th>Elapsed</th><th>SQL Messages</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var s in setupResult.Data.Scripts)
+                        {
+                            <tr>
+                                <td><code>@s.ScriptName</code></td>
+                                <td>@s.ElapsedMs ms</td>
+                                <td class="muted">@string.Join(" | ", s.Messages.Take(3))</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+            else
+            {
+                <div class="alert alert-danger">Setup failed (HTTP @setupResult.StatusCode)</div>
+                <pre class="json-box">@setupResult.RawBody</pre>
+            }
+        }
+    </div>
+}
+else if (activeTab == "sp")
+{
+    <div class="grid-2">
+        <div class="card">
+            <div class="card-header"><h2>1. Create Order (<code>dbo.usp_CreateOrder</code>)</h2></div>
+            <p class="muted">Transactional SP with <code>UPDLOCK/HOLDLOCK</code> + fires <code>trg_OrderItems_AdjustInventory</code>.</p>
+            <div class="form-grid">
+                <div class="field"><label>Customer ID</label><input type="number" @bind="spCustomerId" /></div>
+                <div class="field"><label>Product ID</label><input type="number" @bind="spProductId" /></div>
+                <div class="field"><label>Quantity</label><input type="number" @bind="spQuantity" /></div>
+                <div class="field"><label>Notes</label><input @bind="spNotes" /></div>
+            </div>
+            <button class="btn" @onclick="CreateOrderViaSpAsync" disabled="@isBusy">Execute usp_CreateOrder</button>
+
+            @if (spCreateResult is not null)
+            {
+                if (spCreateResult.IsSuccess && spCreateResult.Data is not null)
+                {
+                    <div class="alert alert-success" style="margin-top:0.85rem">
+                        Created <strong>Order #@spCreateResult.Data.NewOrderId</strong> |
+                        Product #@spCreateResult.Data.ProductId Stock:
+                        <strong>@spCreateResult.Data.StockBefore → @spCreateResult.Data.StockAfter</strong>
+                        (deducted <strong>@spCreateResult.Data.QuantityDeductedByTrigger</strong> via trigger)
+                    </div>
+                }
+                else
+                {
+                    <div class="alert alert-danger" style="margin-top:0.85rem">HTTP @spCreateResult.StatusCode</div>
+                }
+                <pre class="json-box">@spCreateResult.RawBody</pre>
+            }
+        </div>
+
+        <div class="card">
+            <div class="card-header"><h2>2. Atomic Upsert (<code>dbo.usp_UpsertProduct</code>)</h2></div>
+            <p class="muted">Updates existing SKU with <code>UPDLOCK/HOLDLOCK</code> or inserts a new product atomically.</p>
+            <div class="form-grid">
+                <div class="field"><label>SKU</label><input @bind="upsertSku" /></div>
+                <div class="field"><label>Product Name</label><input @bind="upsertName" /></div>
+                <div class="field"><label>Category</label><input @bind="upsertCategory" /></div>
+                <div class="field"><label>Unit Price</label><input type="number" step="0.01" @bind="upsertPrice" /></div>
+                <div class="field"><label>Stock Qty</label><input type="number" @bind="upsertStock" /></div>
+            </div>
+            <button class="btn" @onclick="UpsertProductAsync" disabled="@isBusy">Execute usp_UpsertProduct</button>
+
+            @if (upsertResult is not null)
+            {
+                <pre class="json-box">@upsertResult.RawBody</pre>
+            }
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-header">
+            <h2>3. Paged Order Search (<code>dbo.usp_GetCustomerOrdersPaged</code>)</h2>
+            <button class="btn btn-sm" @onclick="SearchPagedOrdersAsync" disabled="@isBusy">Search</button>
+        </div>
+        <div class="form-grid">
+            <div class="field"><label>Customer ID (optional)</label><input type="number" @bind="filterCustomerId" /></div>
+            <div class="field">
+                <label>Status (optional)</label>
+                <select @bind="filterStatus">
+                    <option value="">(All)</option>
+                    <option value="Pending">Pending</option>
+                    <option value="Confirmed">Confirmed</option>
+                    <option value="Shipped">Shipped</option>
+                    <option value="Cancelled">Cancelled</option>
+                </select>
+            </div>
+            <div class="field"><label>Page</label><input type="number" min="1" @bind="filterPage" /></div>
+            <div class="field"><label>Page Size</label><input type="number" min="1" max="50" @bind="filterPageSize" /></div>
+        </div>
+
+        @if (pagedOrdersResult?.Data is not null)
+        {
+            <p class="muted">Total matching rows: <strong>@pagedOrdersResult.Data.TotalMatchingRows.ToString("N0")</strong> (@pagedOrdersResult.ElapsedMs ms)</p>
+            <table>
+                <thead>
+                    <tr><th>Order ID</th><th>Customer</th><th>Order Date</th><th>Status</th><th>Total</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var o in pagedOrdersResult.Data.Items)
+                    {
+                        <tr>
+                            <td>@o.OrderId</td>
+                            <td>@o.FullName (#@o.CustomerId)</td>
+                            <td>@o.OrderDate.ToString("yyyy-MM-dd HH:mm")</td>
+                            <td><span class="badge badge-info">@o.Status</span></td>
+                            <td>$@o.TotalAmount.ToString("N2")</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    </div>
+
+    <div class="card">
+        <div class="card-header">
+            <h2>4. Monthly Sales Analytics (<code>dbo.usp_GetMonthlySalesSummary</code>)</h2>
+            <button class="btn btn-sm" @onclick="LoadMonthlySalesAsync" disabled="@isBusy">Load Window Analytics</button>
+        </div>
+        <p class="muted">Uses CTEs + <code>SUM() OVER</code> running totals + <code>LAG()</code> Month-over-Month growth %.</p>
+
+        @if (monthlySalesResult?.Data is not null)
+        {
+            <table>
+                <thead>
+                    <tr><th>Month</th><th>Orders</th><th>Monthly Revenue</th><th>Running Total</th><th>MoM Growth %</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var m in monthlySalesResult.Data)
+                    {
+                        <tr>
+                            <td>@m.SalesMonth.ToString("yyyy-MM")</td>
+                            <td>@m.OrderCount.ToString("N0")</td>
+                            <td>$@m.MonthlyRevenue.ToString("N2")</td>
+                            <td>$@m.RunningTotalRevenue.ToString("N2")</td>
+                            <td>@(m.MoMGrowthPercent.HasValue ? $"{m.MoMGrowthPercent:F2}%" : "-")</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    </div>
+}
+else if (activeTab == "triggers")
+{
+    <div class="grid-2">
+        <div class="card">
+            <div class="card-header"><h2>1. <code>AFTER UPDATE</code> Audit Trigger</h2></div>
+            <p class="muted">Updates <code>dbo.Orders.Status</code> to fire <code>dbo.trg_Orders_AuditStatusChange</code>.</p>
+            <div class="form-grid">
+                <div class="field"><label>Order ID</label><input type="number" @bind="triggerOrderId" /></div>
+                <div class="field">
+                    <label>New Status</label>
+                    <select @bind="triggerNewStatus">
+                        <option value="Pending">Pending</option>
+                        <option value="Confirmed">Confirmed</option>
+                        <option value="Shipped">Shipped</option>
+                        <option value="Cancelled">Cancelled</option>
+                    </select>
+                </div>
+            </div>
+            <button class="btn" @onclick="UpdateOrderStatusAsync" disabled="@isBusy">Update Order Status</button>
+
+            @if (statusTriggerResult is not null)
+            {
+                <pre class="json-box">@statusTriggerResult.RawBody</pre>
+            }
+        </div>
+
+        <div class="card">
+            <div class="card-header"><h2>2. <code>INSTEAD OF DELETE</code> Soft-Delete Trigger</h2></div>
+            <p class="muted">Runs <code>DELETE FROM dbo.Customers</code>; <code>dbo.trg_Customers_SoftDelete</code> keeps the row with <code>IsActive = 0</code>.</p>
+            <div class="form-grid">
+                <div class="field"><label>Customer ID</label><input type="number" @bind="softDeleteCustomerId" /></div>
+            </div>
+            <button class="btn btn-danger" @onclick="SoftDeleteCustomerAsync" disabled="@isBusy">Attempt DELETE Customer</button>
+
+            @if (softDeleteResult is not null)
+            {
+                <pre class="json-box">@softDeleteResult.RawBody</pre>
+            }
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-header">
+            <h2>Recent Trigger Audit Tables</h2>
+            <button class="btn btn-secondary btn-sm" @onclick="LoadAuditsAsync" disabled="@isBusy">Refresh Audit Logs</button>
+        </div>
+        @if (auditsResult?.Data is not null)
+        {
+            <div class="grid-2">
+                <div>
+                    <h3><code>dbo.OrderStatusAudit</code></h3>
+                    <table>
+                        <thead><tr><th>Order</th><th>Transition</th><th>Changed At (UTC)</th></tr></thead>
+                        <tbody>
+                            @foreach (var a in auditsResult.Data.StatusAudits)
+                            {
+                                <tr>
+                                    <td>#@a.OrderId</td>
+                                    <td>@a.OldStatus → <strong>@a.NewStatus</strong></td>
+                                    <td>@a.ChangedAtUtc.ToString("HH:mm:ss")</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+                <div>
+                    <h3><code>dbo.StockAdjustmentLog</code></h3>
+                    <table>
+                        <thead><tr><th>Product</th><th>Order</th><th>Delta</th><th>Reason</th></tr></thead>
+                        <tbody>
+                            @foreach (var s in auditsResult.Data.StockAdjustments)
+                            {
+                                <tr>
+                                    <td>#@s.ProductId</td>
+                                    <td>#@s.OrderId</td>
+                                    <td><strong>@s.QuantityDelta</strong></td>
+                                    <td>@s.Reason</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        }
+    </div>
+}
+else if (activeTab == "indexes")
+{
+    <div class="card">
+        <div class="card-header">
+            <h2>Live Indexes &amp; Execution Plan Benchmark</h2>
+            <button class="btn" @onclick="RunBenchmarkAsync" disabled="@isBusy">Run Live SQL Plan Benchmark</button>
+        </div>
+        <p class="muted">
+            Executes real queries with <code>SET STATISTICS IO ON</code> and <code>SET STATISTICS XML ON</code> on 15,000+ rows in <code>dbo.Orders</code>,
+            comparing physical operators and logical page reads.
+        </p>
+
+        @if (benchmarkResult is not null)
+        {
+            if (benchmarkResult.IsSuccess && benchmarkResult.Data is not null)
+            {
+                <div class="alert alert-success">@benchmarkResult.Data.Summary</div>
+
+                <div class="grid-2">
+                    @RenderExperimentCard(benchmarkResult.Data.ScanWithoutCoveringIndex, isGood: false)
+                    @RenderExperimentCard(benchmarkResult.Data.SeekWithCoveringIndex, isGood: true)
+                    @RenderExperimentCard(benchmarkResult.Data.NonSargableYearFunction, isGood: false)
+                    @RenderExperimentCard(benchmarkResult.Data.SargableDateRange, isGood: true)
+                </div>
+            }
+            else
+            {
+                <div class="alert alert-danger">Benchmark failed (HTTP @benchmarkResult.StatusCode)</div>
+                <pre class="json-box">@benchmarkResult.RawBody</pre>
+            }
+        }
+    </div>
+}
+else if (activeTab == "dba")
+{
+    <div class="card">
+        <div class="card-header">
+            <h2>DBA Diagnostics (Live DMVs) &amp; Maintenance</h2>
+            <div class="btn-row">
+                <button class="btn" @onclick="LoadDbaDiagnosticsAsync" disabled="@isBusy">Load DMVs</button>
+                <button class="btn btn-success" @onclick="() => RunMaintenanceAsync(true)" disabled="@isBusy">Run DBCC CHECKDB + Reorganize + Verified Backup</button>
+            </div>
+        </div>
+
+        @if (maintenanceResult is not null)
+        {
+            if (maintenanceResult.IsSuccess && maintenanceResult.Data is not null)
+            {
+                <div class="alert alert-success">
+                    Maintenance succeeded in <strong>@maintenanceResult.Data.ElapsedMs ms</strong>:
+                    CHECKDB=@maintenanceResult.Data.CheckDbPassed |
+                    Reorganize=@maintenanceResult.Data.ReorganizedOrdersIndexes |
+                    UpdateStats=@maintenanceResult.Data.UpdatedOrdersStatistics |
+                    BackupVerified=@maintenanceResult.Data.BackupVerified
+                </div>
+                <pre class="json-box">@string.Join(Environment.NewLine, maintenanceResult.Data.SqlMessages)</pre>
+            }
+            else
+            {
+                <div class="alert alert-danger">Maintenance failed (HTTP @maintenanceResult.StatusCode)</div>
+                <pre class="json-box">@maintenanceResult.RawBody</pre>
+            }
+        }
+
+        @if (dbaResult?.Data is not null)
+        {
+            <h3 style="margin-top:1rem">Index Fragmentation (<code>sys.dm_db_index_physical_stats</code>)</h3>
+            <table>
+                <thead><tr><th>Table</th><th>Index</th><th>Pages</th><th>Fragmentation %</th><th>Action</th></tr></thead>
+                <tbody>
+                    @foreach (var idx in dbaResult.Data.IndexFragmentation)
+                    {
+                        <tr>
+                            <td><code>@idx.TableName</code></td>
+                            <td><code>@idx.IndexName</code></td>
+                            <td>@idx.PageCount</td>
+                            <td>@idx.FragmentationPct.ToString("F2")%</td>
+                            <td><span class="badge @(idx.RecommendedAction == "OK" ? "badge-success" : "badge-warning")">@idx.RecommendedAction</span></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+
+            <h3 style="margin-top:1.25rem">Recent Backup History (<code>msdb.dbo.backupset</code>)</h3>
+            <table>
+                <thead><tr><th>DB</th><th>Type</th><th>Compressed (MB)</th><th>Finished</th><th>Device</th></tr></thead>
+                <tbody>
+                    @foreach (var b in dbaResult.Data.RecentBackups)
+                    {
+                        <tr>
+                            <td>@b.DatabaseName</td>
+                            <td><span class="badge badge-info">@b.BackupType</span></td>
+                            <td>@b.CompressedMb.ToString("F2")</td>
+                            <td>@b.BackupFinishDate.ToString("yyyy-MM-dd HH:mm:ss")</td>
+                            <td><code>@b.PhysicalDeviceName</code></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+
+            <h3 style="margin-top:1.25rem">Least-Privilege Custom Roles</h3>
+            <div class="btn-row">
+                @foreach (var r in dbaResult.Data.CustomDatabaseRoles)
+                {
+                    <span class="badge badge-success">@r</span>
+                }
+            </div>
+        }
+    </div>
+}
+
+@code {
+    private string activeTab = "setup";
+    private bool isBusy;
+    private string? errorBanner;
+
+    private ApiCallResult<SqlServerStatusResponse>? statusResult;
+    private ApiCallResult<SqlSetupResponse>? setupResult;
+
+    // SP inputs
+    private int spCustomerId = 1;
+    private int spProductId = 1;
+    private int spQuantity = 2;
+    private string spNotes = "Created from Blazor Lab UI";
+    private ApiCallResult<SpCreateOrderResponse>? spCreateResult;
+
+    private string upsertSku = "LAB-9999";
+    private string upsertName = "Aspire Dev Mechanical Keyboard";
+    private string upsertCategory = "Peripherals";
+    private decimal upsertPrice = 159.99m;
+    private int upsertStock = 75;
+    private ApiCallResult<SqlProductRow>? upsertResult;
+
+    private int? filterCustomerId = 42;
+    private string filterStatus = "Shipped";
+    private int filterPage = 1;
+    private int filterPageSize = 10;
+    private ApiCallResult<SpPagedOrdersResponse>? pagedOrdersResult;
+
+    private ApiCallResult<IReadOnlyList<MonthlySalesRow>>? monthlySalesResult;
+
+    // Triggers
+    private int triggerOrderId = 1;
+    private string triggerNewStatus = "Confirmed";
+    private ApiCallResult<OrderStatusAuditEntry>? statusTriggerResult;
+
+    private int softDeleteCustomerId = 500;
+    private ApiCallResult<SoftDeleteCustomerResponse>? softDeleteResult;
+    private ApiCallResult<TriggerAuditsResponse>? auditsResult;
+
+    // Benchmarks & DBA
+    private ApiCallResult<IndexBenchmarkResponse>? benchmarkResult;
+    private ApiCallResult<DbaDiagnosticsResponse>? dbaResult;
+    private ApiCallResult<DbaMaintenanceResponse>? maintenanceResult;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadStatusAsync();
+    }
+
+    private Task LoadStatusAsync() => RunSafeAsync(async () => statusResult = await Api.GetSqlStatusAsync());
+
+    private Task RunSetupAsync() => RunSafeAsync(async () =>
+    {
+        setupResult = await Api.SetupSqlLabAsync();
+        statusResult = await Api.GetSqlStatusAsync();
+    });
+
+    private Task CreateOrderViaSpAsync() => RunSafeAsync(async () =>
+        spCreateResult = await Api.CreateSqlOrderViaSpAsync(new SpCreateOrderRequest(spCustomerId, spProductId, spQuantity, spNotes)));
+
+    private Task UpsertProductAsync() => RunSafeAsync(async () =>
+        upsertResult = await Api.UpsertSqlProductAsync(new UpsertProductRequest(upsertSku, upsertName, upsertCategory, upsertPrice, upsertStock)));
+
+    private Task SearchPagedOrdersAsync() => RunSafeAsync(async () =>
+        pagedOrdersResult = await Api.GetSqlOrdersPagedAsync(filterCustomerId, filterStatus, filterPage, filterPageSize));
+
+    private Task LoadMonthlySalesAsync() => RunSafeAsync(async () =>
+        monthlySalesResult = await Api.GetMonthlySalesAsync(12));
+
+    private Task UpdateOrderStatusAsync() => RunSafeAsync(async () =>
+    {
+        statusTriggerResult = await Api.UpdateSqlOrderStatusAsync(triggerOrderId, triggerNewStatus);
+        auditsResult = await Api.GetTriggerAuditsAsync(10);
+    });
+
+    private Task SoftDeleteCustomerAsync() => RunSafeAsync(async () =>
+        softDeleteResult = await Api.SoftDeleteSqlCustomerAsync(softDeleteCustomerId));
+
+    private Task LoadAuditsAsync() => RunSafeAsync(async () =>
+        auditsResult = await Api.GetTriggerAuditsAsync(15));
+
+    private Task RunBenchmarkAsync() => RunSafeAsync(async () =>
+        benchmarkResult = await Api.RunIndexBenchmarkAsync(42, "Shipped"));
+
+    private Task LoadDbaDiagnosticsAsync() => RunSafeAsync(async () =>
+        dbaResult = await Api.GetDbaDiagnosticsAsync());
+
+    private Task RunMaintenanceAsync(bool includeBackup) => RunSafeAsync(async () =>
+    {
+        maintenanceResult = await Api.RunDbaMaintenanceAsync(includeBackup);
+        dbaResult = await Api.GetDbaDiagnosticsAsync();
+    });
+
+    private RenderFragment RenderExperimentCard(QueryPlanExperimentResult exp, bool isGood) => @<div class="stat-box">
+        <div class="btn-row" style="justify-content:space-between;margin-bottom:0.4rem">
+            <strong>@exp.Name</strong>
+            <span class="badge @(isGood ? "badge-success" : "badge-warning")">@exp.LogicalReads logical reads</span>
+        </div>
+        <div class="muted" style="margin-bottom:0.4rem">Rows: <strong>@exp.RowCount</strong> | Elapsed: <strong>@exp.ElapsedMs ms</strong></div>
+        <div style="margin-bottom:0.4rem">
+            @foreach (var op in exp.PhysicalOperators)
+            {
+                <span class="badge badge-info" style="margin-right:0.25rem;margin-bottom:0.25rem">@op</span>
+            }
+        </div>
+        <code style="display:block;font-size:0.76rem;color:#334155">@exp.QuerySql</code>
+    </div>;
+
+    private async Task RunSafeAsync(Func<Task> action)
+    {
+        isBusy = true;
+        errorBanner = null;
+        try
+        {
+            await action();
+        }
+        catch (Exception ex)
+        {
+            errorBanner = $"Request error: {ex.Message}";
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+}

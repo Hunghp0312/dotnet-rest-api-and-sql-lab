@@ -1,0 +1,218 @@
+openapi: 3.0.3
+info:
+  title: Order Fulfillment REST API Contract
+  version: "2.0.0"
+  description: |
+    Design-first API contract for the Order Fulfillment Service demonstrating:
+    - **HATEOAS**: State-driven hypermedia links (`self`, `collection`, `confirm`, `ship`, `cancel`)
+    - **API Versioning**: URL path (`/api/v1`, `/api/v2`), `X-Api-Version` header, or `api-version` query parameter
+    - **Rate Limiting**: Fixed-window per-client throttling returning `429 Too Many Requests` + `Retry-After`
+    - **Idempotency Keys**: `Idempotency-Key` header with payload hash verification and `X-Idempotency-Replayed`
+    - **Schema Validation**: Strict validation rules returning RFC 7807 `application/problem+json`
+servers:
+  - url: http://localhost:5190
+    description: Local development server
+paths:
+  /api/v1/orders:
+    get:
+      summary: List orders (v1)
+      parameters:
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        "200":
+          description: Paged collection of orders with HATEOAS links
+        "429":
+          $ref: "#/components/responses/RateLimitExceeded"
+    post:
+      summary: Create order (v1)
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyRequired"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateOrderV1Request"
+      responses:
+        "201":
+          description: Order created with HATEOAS links
+          headers:
+            X-Idempotency-Replayed:
+              schema: { type: string, enum: ["true", "false"] }
+        "400":
+          $ref: "#/components/responses/ValidationFailed"
+        "409":
+          $ref: "#/components/responses/IdempotencyConflict"
+        "429":
+          $ref: "#/components/responses/RateLimitExceeded"
+
+  /api/v2/orders:
+    get:
+      summary: List orders with enriched v2 contract (currency, tax breakdown, shipping address, tracking)
+      parameters:
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        "200":
+          description: Paged v2 order resources with HATEOAS links
+    post:
+      summary: Create order (v2)
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyRequired"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateOrderV2Request"
+      responses:
+        "201":
+          description: Order created with enriched v2 contract and HATEOAS links
+        "400":
+          $ref: "#/components/responses/ValidationFailed"
+        "409":
+          $ref: "#/components/responses/IdempotencyConflict"
+        "429":
+          $ref: "#/components/responses/RateLimitExceeded"
+
+  /api/v2/orders/{id}:
+    get:
+      summary: Get order by ID (v2)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Order resource with state-specific HATEOAS transition links
+        "404":
+          description: Order not found (RFC 7807 ProblemDetails)
+
+  /api/v2/orders/{id}/confirm:
+    post:
+      summary: Confirm a Pending order
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKeyOptional"
+      responses:
+        "200":
+          description: Order transitioned to Confirmed
+        "409":
+          description: Invalid state transition
+
+  /api/v2/orders/{id}/ship:
+    post:
+      summary: Ship a Confirmed order
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKeyOptional"
+      responses:
+        "200":
+          description: Order transitioned to Shipped with generated trackingNumber
+        "409":
+          description: Invalid state transition
+
+  /api/v2/orders/{id}/cancel:
+    post:
+      summary: Cancel a Pending or Confirmed order
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKeyOptional"
+      responses:
+        "200":
+          description: Order transitioned to Cancelled
+        "409":
+          description: Invalid state transition
+
+components:
+  parameters:
+    IdempotencyKeyRequired:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Client-generated unique key (UUID) ensuring at-most-once execution.
+      schema: { type: string, maxLength: 128 }
+    IdempotencyKeyOptional:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Optional unique key to safely retry state transitions.
+      schema: { type: string, maxLength: 128 }
+
+  schemas:
+    OrderItem:
+      type: object
+      required: [sku, productName, quantity, unitPrice]
+      properties:
+        sku: { type: string, pattern: "^[A-Z]{3}-\\d{4}$", example: "KBD-1001" }
+        productName: { type: string, minLength: 2, maxLength: 100 }
+        quantity: { type: integer, minimum: 1, maximum: 100 }
+        unitPrice: { type: number, minimum: 0.01, maximum: 100000 }
+    CreateOrderV1Request:
+      type: object
+      required: [customerEmail, items]
+      properties:
+        customerEmail: { type: string, format: email }
+        items:
+          type: array
+          minItems: 1
+          maxItems: 25
+          items: { $ref: "#/components/schemas/OrderItem" }
+    CreateOrderV2Request:
+      type: object
+      required: [customerEmail, currency, shippingAddress, items]
+      properties:
+        customerEmail: { type: string, format: email }
+        currency: { type: string, enum: [USD, EUR, GBP, JPY, VND] }
+        shippingAddress: { type: string, minLength: 10, maxLength: 300 }
+        items:
+          type: array
+          minItems: 1
+          maxItems: 25
+          items: { $ref: "#/components/schemas/OrderItem" }
+    ProblemDetails:
+      type: object
+      properties:
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string }
+
+  responses:
+    ValidationFailed:
+      description: Request failed schema validation (RFC 7807)
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/ProblemDetails" }
+    IdempotencyConflict:
+      description: Idempotency-Key reused with a different request payload
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/ProblemDetails" }
+    RateLimitExceeded:
+      description: Client exceeded configured request rate limit
+      headers:
+        Retry-After:
+          schema: { type: integer }
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/ProblemDetails" }

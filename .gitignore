@@ -1,0 +1,56 @@
+## .NET / Visual Studio / SQL Server Lab .gitignore
+
+# Build outputs
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Ll]ogs/
+*.log
+
+# Visual Studio / IDE files
+.vs/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/launch.json
+!.vscode/tasks.json
+.idea/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+*.DotSettings.user
+
+# Test & coverage results
+[Tt]est[Rr]esult*/
+[Bb]uild[Ll]og.*
+*.trx
+*.coverage
+*.coveragexml
+coverage*.json
+coverage*.xml
+coverage*.info
+
+# NuGet packages & local caches
+*.nupkg
+*.snupkg
+project.lock.json
+project.fragment.lock.json
+artifacts/
+
+# SQL Server local backup/data files (if generated locally)
+*.bak
+*.trn
+*.mdf
+*.ldf
+*.ndf
+
+# Secrets & local overrides
+appsettings.Local.json
+secrets.json
+.env
+.env.*
+
+# OS artifacts
+.DS_Store
+Thumbs.db
+Desktop.ini
