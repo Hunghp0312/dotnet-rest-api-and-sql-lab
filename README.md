@@ -215,34 +215,43 @@ Project 3 (`03-sql-server-tsql-dba`) is also nested inside **Order API V2** via 
 
 ## Verification Results & Report Evidence
 
-### 1. HATEOAS & Idempotency Key Replay (`201 Created` + `X-Idempotency-Replayed: true`)
+### 1. HATEOAS & Idempotency Key Replay (`POST /api/v2/orders` -> `201 Created` + `x-idempotency-replayed: true`)
 
-Creating a V2 order and replaying the exact same `Idempotency-Key` + payload returns the original `201 Created` order with **`X-Idempotency-Replayed: true`** (no duplicate order created). In the **Live Orders** table below, clickable action buttons are driven exclusively by each resource's returned `links` array:
-- **`Pending`** rows expose **`POST confirm`** and **`POST cancel`**
-- **`Confirmed`** rows expose **`POST ship`** and **`POST cancel`**
-- **`Shipped`** rows (`TRK-22222222`) are terminal and expose **no action links**
+Executing `POST /api/v2/orders` twice in Swagger UI with the same `Idempotency-Key` (`swagger-demo-2026`) and payload replays the exact original `201 Created` order (`17a4a8b8-15c2-4411-89a0-ce11bdf8e7c2`) with header **`x-idempotency-replayed: true`** (preventing duplicate orders), returning `status: "Pending"`, tax breakdown (`subtotal: 240`, `taxAmount: 24`, `grandTotal: 264`), and HATEOAS `links` (`self`, `collection`, `confirm`, `cancel`):
 
-![HATEOAS State Transitions and Idempotency Replay](./images/hateoas-and-idempotency-replay.png)
+![Swagger UI - POST /api/v2/orders HATEOAS and Idempotency Replay](./images/swagger-hateoas-idempotency-replay.png)
 
-### 2. Idempotency Key Conflict (`409 Conflict`)
+### 2. HATEOAS State Transition (`POST /api/v2/orders/{id}/confirm` -> `200 OK`)
 
-Reusing the same `Idempotency-Key` with a modified request body (`quantity + 1`) is caught by the SHA-256 request fingerprint check and rejected with **`409 Conflict`** (`Idempotency Key Conflict` RFC 7807 `ProblemDetails`):
+Following the `confirm` hypermedia link transitions the order from `Pending` -> `Confirmed`. The response `links` dynamically update to expose **`ship`** and **`cancel`** while removing **`confirm`**, alongside `api-supported-versions: 1.0,2.0`:
 
-![Idempotency Key Conflict 409](./images/idempotency-conflict-409.png)
+![Swagger UI - HATEOAS Confirm State Transition](./images/swagger-hateoas-confirm.png)
 
-### 3. Schema Validation (`400 Bad Request` — RFC 7807 `ValidationProblemDetails`)
+### 3. Idempotency Key Conflict (`409 Conflict`)
 
-Sending an invalid payload triggers FluentValidation rules aligned with the JSON Schema 2020-12 contract, returning field-level errors (`CustomerEmail`, `Currency`, `ShippingAddress`, `Items[0].Sku`, `ProductName`, `Quantity`, `UnitPrice`):
+Reusing `Idempotency-Key: swagger-demo-2026` with a modified payload (`"quantity": 5` instead of `2`) fails the SHA-256 request fingerprint check and returns **`409 Conflict`** with RFC 7807 `application/problem+json` (`"title": "Idempotency Key Conflict"`):
 
-![Schema Validation 400 Bad Request](./images/schema-validation-400.png)
+![Swagger UI - Idempotency Key Conflict 409](./images/swagger-idempotency-conflict-409.png)
 
-### 4. API Versioning Strategy (URL, Header & Query Negotiation)
+### 4. Schema Validation (`400 Bad Request` — RFC 7807 `ValidationProblemDetails`)
 
-Calling the unversioned `/api/orders` route with **`X-Api-Version: 2.0`** negotiates V2, reports **`api-supported-versions: 1.0, 2.0`**, and returns the enriched V2 schema (`currency`, `shippingAddress`, `subtotal`, `taxAmount`, `grandTotal`):
+Sending an invalid payload to `POST /api/v2/orders` triggers FluentValidation rules aligned with the JSON Schema 2020-12 contract, returning **`400 Bad Request`** (`"title": "Schema Validation Failed"`) with all 7 field-level errors (`CustomerEmail`, `Currency`, `ShippingAddress`, `Items[0].Sku`, `ProductName`, `Quantity`, `UnitPrice`):
 
-![API Versioning Header Negotiation V2](./images/api-versioning-v2-header.png)
+![Swagger UI - Schema Validation 400 Bad Request](./images/swagger-schema-validation-400.png)
 
-### 5. Rate Limiting (`429 Too Many Requests` + `Retry-After`)
+### 5. API Versioning Strategy (`V1` vs `V2` + `api-supported-versions`)
+
+Both versions report **`api-supported-versions: 1.0,2.0`** while evolving the response contract cleanly:
+
+- **Order API V1 (`GET /api/v1/orders`):** Returns the compact V1 contract (`totalAmount`, `/api/v1/orders/...` HATEOAS links, no `currency`/`taxAmount`/`grandTotal`).
+
+![Swagger UI - API Versioning V1](./images/swagger-versioning-v1.png)
+
+- **Order API V2 (`GET /api/v2/orders`):** Returns the enriched V2 contract (`currency`, `shippingAddress`, `trackingNumber`, `subtotal`, `taxAmount`, `grandTotal`, `/api/v2/orders/...` HATEOAS links).
+
+![Swagger UI - API Versioning V2](./images/swagger-versioning-v2.png)
+
+### 6. Rate Limiting (`429 Too Many Requests` + `Retry-After`)
 
 Tested using the interactive **REST Best Practices Lab** (`/rest-lab`) against the Fixed-Window rate limiter (`20 requests / 60s` per `X-Client-Id` partition key `burst-9d4c87`):
 
@@ -254,13 +263,13 @@ Tested using the interactive **REST Best Practices Lab** (`/rest-lab`) against t
 
 ![Rate Limiting Window Exhausted - 25 of 25 Throttled](./images/rate-limit-window-exhausted.png)
 
-### 6. OpenAPI / Swagger Contract Documentation (V1 & V2)
+### 7. OpenAPI / Swagger Contract Documentation (V1 & V2)
 
 Versioned Swagger UI (`http://localhost:5190/swagger`) exposes both **Order API V1** and **Order API V2** OpenAPI 3.0 specifications (`/swagger/v1/swagger.json`, `/swagger/v2/swagger.json`) including documented `Idempotency-Key` headers and XML summaries, alongside the design-first `docs/openapi-contract.yaml` and `/schemas/create-order-v*.schema.json`:
 
 ![Swagger UI Order API V2 Contract](./images/swagger-v2-contract.png)
 
-### 7. Automated xUnit Integration Tests (`7 / 7 Passed`)
+### 8. Automated xUnit Integration Tests (`7 / 7 Passed`)
 
 Running `dotnet test --verbosity normal` executes 7 end-to-end HTTP integration tests via `WebApplicationFactory<Program>`:
 - `Hateoas_LifecycleTransitions_ExposeOnlyValidStateLinks` — **Passed**
@@ -273,7 +282,7 @@ Running `dotnet test --verbosity normal` executes 7 end-to-end HTTP integration 
 
 ---
 
-### 8. SQL Server Developer Edition — Stored Procedures (SSMS Verification)
+### 9. SQL Server Developer Edition — Stored Procedures (SSMS Verification)
 
 After running the setup scripts (`01–07`), SSMS Object Explorer (`ShopLabDb -> Programmability -> Stored Procedures`) confirms all 4 T-SQL stored procedures were created on local SQL Server:
 - `dbo.usp_CreateOrder`
@@ -283,7 +292,7 @@ After running the setup scripts (`01–07`), SSMS Object Explorer (`ShopLabDb ->
 
 ![SSMS Stored Procedures in ShopLabDb](./images/ssms-stored-procedures.png)
 
-### 9. SQL Server Developer Edition — Triggers (SSMS Verification)
+### 10. SQL Server Developer Edition — Triggers (SSMS Verification)
 
 SSMS Object Explorer confirms all 3 set-based triggers are attached to their respective tables in `ShopLabDb`:
 - `dbo.Customers` -> `trg_Customers_SoftDelete` (`INSTEAD OF DELETE`)
@@ -292,7 +301,7 @@ SSMS Object Explorer confirms all 3 set-based triggers are attached to their res
 
 ![SSMS Triggers in ShopLabDb](./images/ssms-triggers.png)
 
-### 10. SQL Server — Live Indexes & Execution Plan Benchmark
+### 11. SQL Server — Live Indexes & Execution Plan Benchmark
 
 Live execution with `SET STATISTICS IO ON` and `SET STATISTICS XML ON` against 15,000+ rows in `dbo.Orders` confirms:
 - **Covering Index (`IX_Orders_CustomerId_Status_Covering`) vs. Clustered Index Scan (`PK_Orders`):** reduced logical page reads from **`155` -> `2`** (**98.7% reduction**, eliminating Key Lookups).
@@ -300,7 +309,7 @@ Live execution with `SET STATISTICS IO ON` and `SET STATISTICS XML ON` against 1
 
 ![SQL Server Index and Execution Plan Benchmark](./images/sql-index-execution-plan-benchmark.png)
 
-### 11. SQL Server — Live DBA Diagnostics (DMVs, Backups & Least-Privilege Roles)
+### 12. SQL Server — Live DBA Diagnostics (DMVs, Backups & Least-Privilege Roles)
 
 Live queries against SQL Server system DMVs confirm:
 - **Index Fragmentation (`sys.dm_db_index_physical_stats`)** inspected across all 12 indexes with automated `OK` / `REORGANIZE` / `REBUILD` recommendations.
